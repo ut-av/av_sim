@@ -86,11 +86,26 @@ class SimulatorBridge(Node):
     def load_config(self):
         """Load configuration from Lua files."""
         import os
-        
-        config_files = [
-            '/home/ntsoi/roboracer_ws/src/ut_automata/config/vesc.lua',
-            '/home/ntsoi/roboracer_ws/src/ut_automata/config/car.lua'
+
+        candidate_dirs = [
+            os.path.expanduser('~/workspace/src/ut_automata/config'),
+            os.path.expanduser('~/roboracer_ws/packages/ut_automata/config'),
+            os.path.expanduser('~/roboracer_ws/src/ut_automata/config'),
         ]
+        try:
+            from ament_index_python.packages import get_package_share_directory
+            candidate_dirs.append(os.path.join(get_package_share_directory('ut_automata'), 'config'))
+        except Exception:
+            pass
+
+        config_files = []
+        seen = set()
+        for cfg_dir in candidate_dirs:
+            for name in ('vesc.lua', 'car.lua'):
+                path = os.path.join(cfg_dir, name)
+                if path not in seen:
+                    seen.add(path)
+                    config_files.append(path)
         
         config = {}
         
@@ -534,74 +549,45 @@ class SimulatorBridge(Node):
                 4.0 * t3 * (p4 - p3))
 
     def joystick_callback(self, msg):
-        # Constants
-        kTriangleButton = 1
+        # Constants matching ut_automata/src/vesc_driver/vesc_driver.cpp
+        kResetButton = 2   # Triangle
         kL1Button = 4
-        kL2Button = 6
-        
-        if len(msg.buttons) < 6:
+
+        if len(msg.buttons) <= max(kResetButton, kL1Button):
             return
 
         # 1. Reset Logic (Triangle Button)
-        if msg.buttons[kTriangleButton] == 1:
+        if msg.buttons[kResetButton] == 1:
             self.reset_state()
-            # Debounce or just return to avoid driving while resetting
             return
 
         # 2. Deadman Switch Logic (L1 Button)
-        # If L1 is NOT held, stop the car
         if msg.buttons[kL1Button] == 0:
-            # the physics of the car should make it come to a stop automatically
-            # self.drive_mode = "stopped"
-            # # Send stop command
-            # stop_msg = {
-            #     "msg_type": "control",
-            #     "throttle": "0.0",
-            #     "steering": "0.0",
-            #     "brake": "1.0"
-            # }
-            # self.send_json(stop_msg)
             return
         
-        # If we are here, L1 is held, so we are driving
         self.drive_mode = "joystick"
 
-        # Check axes
         min_axes = 5
         if self.joystick_mode == "left":
             min_axes = 2
         elif self.joystick_mode == "right":
             min_axes = 5
-            
+
         if len(msg.axes) < min_axes:
             return
 
-        steer_joystick = 0.0
-        drive_joystick = 0.0
-
-        if self.joystick_mode == "both":
-            steer_joystick = msg.axes[0]
-            drive_joystick = -msg.axes[5]
-        elif self.joystick_mode == "left":
-            steer_joystick = msg.axes[0]
+        if self.joystick_mode == "left":
+            steer_joystick = -msg.axes[0]
             drive_joystick = -msg.axes[1]
         elif self.joystick_mode == "right":
-            steer_joystick = msg.axes[3]
-            drive_joystick = -msg.axes[5]
+            steer_joystick = -msg.axes[3]
+            drive_joystick = -msg.axes[4]
         else:
-            # Default to both
-            steer_joystick = msg.axes[0]
-            drive_joystick = -msg.axes[5]
+            steer_joystick = -msg.axes[0]
+            drive_joystick = -msg.axes[4]
 
-        # 3. Turbo Logic (L2 Axis)
-        # L2 is usually -1.0 (released) to 1.0 (pressed) or 0 to 1 depending on driver?
-        # Standard ROS Joy for triggers: 1.0 (released) to -1.0 (pressed) OR -1.0 (released) to 1.0 (pressed).
-        # User said "if L2 is also being held".
-        # Let's assume standard behavior where pressed is typically positive or negative extreme.
-        # Code before used: `turbo_mode = (msg.axes[2] >= 0.9)` which implies pressed is positive.
-        # Let's stick to that but also check if axis exists.
-        
-        turbo_mode = msg.buttons[kL2Button]
+        # 3. Turbo Logic (L2 axis >= 0.9, matching vesc_driver.cpp)
+        turbo_mode = (len(msg.axes) > 2 and msg.axes[2] >= 0.9)
         max_speed = self.joystick_turbo_speed if turbo_mode else self.joystick_normal_speed
 
         speed = drive_joystick * max_speed
